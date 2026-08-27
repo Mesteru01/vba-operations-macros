@@ -7,9 +7,9 @@ Option Explicit
 Private Const SOURCE_FILE_NAME As String = "ZQME001orders.xlsx"
 Private Const OUTPUT_FILE_PMO As String = "PKTTemplatePMO.xlsx"
 Private Const OUTPUT_FILE_OTHER As String = "PKTTemplatePMMPMKPMV.xlsx"
-Private Const OUTPUT_FILE_PARAZITI As String = "Paraziti.xlsx"
+Private Const OUTPUT_FILE_PKTNEINCARCATE As String = "PKTneincarcate.xlsx"
 Private Const OUTPUT_SHEET_NAME As String = "PKTtemplate"
-Private Const PARAZITI_SHEET_NAME As String = "Paraziti"
+Private Const PKTNEINCARCATE_SHEET_NAME As String = "PKTneincarcate"
 
 Private Const STOCK_API_BASE_URL As String = _
     "https://scmwebapps.internal.draexlmaier.com/scm-services/api/wh/stock/M/"
@@ -33,7 +33,7 @@ Public Sub GeneratePKTTemplate()
     Dim sourcePath As String
     Dim outputPathPMO As String
     Dim outputPathOther As String
-    Dim outputPathParaziti As String
+    Dim outputPathPKTneincarcate As String
 
     Dim sourceWorkbook As Workbook
     Dim sourceSheet As Worksheet
@@ -81,7 +81,7 @@ Public Sub GeneratePKTTemplate()
     sourcePath = baseFolder & Application.PathSeparator & SOURCE_FILE_NAME
     outputPathPMO = baseFolder & Application.PathSeparator & OUTPUT_FILE_PMO
     outputPathOther = baseFolder & Application.PathSeparator & OUTPUT_FILE_OTHER
-    outputPathParaziti = baseFolder & Application.PathSeparator & OUTPUT_FILE_PARAZITI
+    outputPathPKTneincarcate = baseFolder & Application.PathSeparator & OUTPUT_FILE_PKTNEINCARCATE
 
     If Dir(sourcePath) = "" Then
         MsgBox "The source file could not be found:" & vbCrLf & vbCrLf & sourcePath, _
@@ -111,15 +111,15 @@ Public Sub GeneratePKTTemplate()
     otherSheet.Name = OUTPUT_SHEET_NAME
     WriteOutputHeaders otherSheet
 
-    ' Create Paraziti workbook.
+    ' Create PKTneincarcate workbook.
     Set parazitiWorkbook = Workbooks.Add(xlWBATWorksheet)
     Set parazitiSheet = parazitiWorkbook.Worksheets(1)
-    parazitiSheet.Name = PARAZITI_SHEET_NAME
+    parazitiSheet.Name = PKTNEINCARCATE_SHEET_NAME
 
     lastSourceRow = sourceSheet.Cells(sourceSheet.Rows.Count, "J").End(xlUp).Row
     lastSourceColumn = sourceSheet.Cells(1, sourceSheet.Columns.Count).End(xlToLeft).Column
 
-    ' Copy all source headers to Paraziti.
+    ' Copy all source headers to PKTneincarcate.
     parazitiSheet.Range( _
         parazitiSheet.Cells(1, 1), _
         parazitiSheet.Cells(1, lastSourceColumn) _
@@ -148,7 +148,7 @@ Public Sub GeneratePKTTemplate()
         userID = UCase$(CleanCellText(sourceSheet.Cells(sourceRow, "U").Value))
 
         ' ----------------------------------------------------
-        ' Paraziti:
+        ' PKTneincarcate:
         ' - User ID is not one of the two accepted IDs.
         ' - Connector Description contains PMM, PMO, PMK or PMV.
         ' - Copy the complete original source row without splitting.
@@ -238,11 +238,11 @@ Public Sub GeneratePKTTemplate()
 
     FormatOutputSheet pmoSheet, pmoOutputRow - 1
     FormatOutputSheet otherSheet, otherOutputRow - 1
-    FormatParazitiSheet parazitiSheet, parazitiOutputRow - 1, lastSourceColumn
+    FormatPKTneincarcateSheet parazitiSheet, parazitiOutputRow - 1, lastSourceColumn
 
     DeleteExistingOutput outputPathPMO
     DeleteExistingOutput outputPathOther
-    DeleteExistingOutput outputPathParaziti
+    DeleteExistingOutput outputPathPKTneincarcate
 
     Application.StatusBar = "Saving " & OUTPUT_FILE_PMO & "..."
     pmoWorkbook.SaveAs Filename:=outputPathPMO, _
@@ -258,8 +258,8 @@ Public Sub GeneratePKTTemplate()
     otherWorkbook.Close SaveChanges:=False
     Set otherWorkbook = Nothing
 
-    Application.StatusBar = "Saving " & OUTPUT_FILE_PARAZITI & "..."
-    parazitiWorkbook.SaveAs Filename:=outputPathParaziti, _
+    Application.StatusBar = "Saving " & OUTPUT_FILE_PKTNEINCARCATE & "..."
+    parazitiWorkbook.SaveAs Filename:=outputPathPKTneincarcate, _
                             FileFormat:=xlOpenXMLWorkbook, _
                             CreateBackup:=False, Local:=True
     parazitiWorkbook.Close SaveChanges:=False
@@ -268,7 +268,7 @@ Public Sub GeneratePKTTemplate()
     MsgBox "Files created successfully." & vbCrLf & vbCrLf & _
            OUTPUT_FILE_PMO & ": " & Format$(pmoGeneratedRows, "#,##0") & " rows" & vbCrLf & _
            OUTPUT_FILE_OTHER & ": " & Format$(otherGeneratedRows, "#,##0") & " rows" & vbCrLf & _
-           OUTPUT_FILE_PARAZITI & ": " & Format$(parazitiGeneratedRows, "#,##0") & " rows", _
+           OUTPUT_FILE_PKTNEINCARCATE & ": " & Format$(parazitiGeneratedRows, "#,##0") & " rows", _
            vbInformation, "PKT Template Generator"
 
 SafeExit:
@@ -915,7 +915,7 @@ Private Sub FormatOutputSheet( _
 End Sub
 
 
-Private Sub FormatParazitiSheet( _
+Private Sub FormatPKTneincarcateSheet( _
     ByVal outputSheet As Worksheet, _
     ByVal lastOutputRow As Long, _
     ByVal lastOutputColumn As Long)
