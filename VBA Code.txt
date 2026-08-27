@@ -1,0 +1,1045 @@
+Option Explicit
+
+' ============================================================
+' Configuration
+' ============================================================
+
+Private Const SOURCE_FILE_NAME As String = "ZQME001orders.xlsx"
+Private Const OUTPUT_FILE_PMO As String = "PKTTemplatePMO.xlsx"
+Private Const OUTPUT_FILE_OTHER As String = "PKTTemplatePMMPMKPMV.xlsx"
+Private Const OUTPUT_FILE_PARAZITI As String = "Paraziti.xlsx"
+Private Const OUTPUT_SHEET_NAME As String = "PKTtemplate"
+Private Const PARAZITI_SHEET_NAME As String = "Paraziti"
+
+Private Const STOCK_API_BASE_URL As String = _
+    "https://scmwebapps.internal.draexlmaier.com/scm-services/api/wh/stock/M/"
+
+Private Const API_TIMEOUT_SECONDS As Long = 20
+
+Private Const PMO_PURPOSE_TEXT As String = _
+    "Please send the materials directly to Plant 58 Timisoara Romania to Silviu Crudu or Cristian Costenar. " & _
+    "If there is no direct transport from your plant to plant 58, the shipment should normally be sent via " & _
+    "Vilsbiburg, with direct forwarding to plant 58 Timisoara. Info: Sample parts for OA test engineering " & _
+    "to build test adapters. Urgently required for production support."
+
+
+' ============================================================
+' Main macro
+' ============================================================
+
+Public Sub GeneratePKTTemplate()
+
+    Dim baseFolder As String
+    Dim sourcePath As String
+    Dim outputPathPMO As String
+    Dim outputPathOther As String
+    Dim outputPathParaziti As String
+
+    Dim sourceWorkbook As Workbook
+    Dim sourceSheet As Worksheet
+
+    Dim pmoWorkbook As Workbook
+    Dim pmoSheet As Worksheet
+
+    Dim otherWorkbook As Workbook
+    Dim otherSheet As Worksheet
+
+    Dim parazitiWorkbook As Workbook
+    Dim parazitiSheet As Worksheet
+
+    Dim lastSourceRow As Long
+    Dim lastSourceColumn As Long
+    Dim sourceRow As Long
+
+    Dim pmoOutputRow As Long
+    Dim otherOutputRow As Long
+    Dim parazitiOutputRow As Long
+
+    Dim pmoGeneratedRows As Long
+    Dim otherGeneratedRows As Long
+    Dim parazitiGeneratedRows As Long
+
+    Dim connectorSAP As String
+    Dim connectorDescription As String
+    Dim userID As String
+    Dim quantityValue As Variant
+
+    Dim descriptionParts As Variant
+    Dim articleNumber As String
+    Dim typePrefix As String
+    Dim purposeValue As String
+    Dim partIndex As Long
+
+    On Error GoTo ErrorHandler
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.EnableEvents = False
+    Application.StatusBar = "Starting PKT template generation..."
+
+    baseFolder = ThisWorkbook.Path
+    sourcePath = baseFolder & Application.PathSeparator & SOURCE_FILE_NAME
+    outputPathPMO = baseFolder & Application.PathSeparator & OUTPUT_FILE_PMO
+    outputPathOther = baseFolder & Application.PathSeparator & OUTPUT_FILE_OTHER
+    outputPathParaziti = baseFolder & Application.PathSeparator & OUTPUT_FILE_PARAZITI
+
+    If Dir(sourcePath) = "" Then
+        MsgBox "The source file could not be found:" & vbCrLf & vbCrLf & sourcePath, _
+               vbExclamation, "PKT Template Generator"
+        GoTo SafeExit
+    End If
+
+    Application.StatusBar = "Opening " & SOURCE_FILE_NAME & "..."
+
+    Set sourceWorkbook = Workbooks.Open( _
+        Filename:=sourcePath, _
+        UpdateLinks:=False, _
+        ReadOnly:=True, _
+        IgnoreReadOnlyRecommended:=True)
+
+    Set sourceSheet = sourceWorkbook.Worksheets(1)
+
+    ' Create PMO workbook.
+    Set pmoWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set pmoSheet = pmoWorkbook.Worksheets(1)
+    pmoSheet.Name = OUTPUT_SHEET_NAME
+    WriteOutputHeaders pmoSheet
+
+    ' Create PMM / PMK / PMV workbook.
+    Set otherWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set otherSheet = otherWorkbook.Worksheets(1)
+    otherSheet.Name = OUTPUT_SHEET_NAME
+    WriteOutputHeaders otherSheet
+
+    ' Create Paraziti workbook.
+    Set parazitiWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set parazitiSheet = parazitiWorkbook.Worksheets(1)
+    parazitiSheet.Name = PARAZITI_SHEET_NAME
+
+    lastSourceRow = sourceSheet.Cells(sourceSheet.Rows.Count, "J").End(xlUp).Row
+    lastSourceColumn = sourceSheet.Cells(1, sourceSheet.Columns.Count).End(xlToLeft).Column
+
+    ' Copy all source headers to Paraziti.
+    parazitiSheet.Range( _
+        parazitiSheet.Cells(1, 1), _
+        parazitiSheet.Cells(1, lastSourceColumn) _
+    ).Value = sourceSheet.Range( _
+        sourceSheet.Cells(1, 1), _
+        sourceSheet.Cells(1, lastSourceColumn) _
+    ).Value
+
+    parazitiSheet.Range( _
+        parazitiSheet.Cells(1, 1), _
+        parazitiSheet.Cells(1, lastSourceColumn) _
+    ).Font.Bold = True
+
+    pmoOutputRow = 2
+    otherOutputRow = 2
+    parazitiOutputRow = 2
+
+    For sourceRow = 2 To lastSourceRow
+
+        Application.StatusBar = _
+            "Processing source row " & sourceRow & " of " & lastSourceRow & "..."
+
+        connectorSAP = CleanCellText(sourceSheet.Cells(sourceRow, "I").Value)
+        connectorDescription = CleanCellText(sourceSheet.Cells(sourceRow, "J").Value)
+        quantityValue = sourceSheet.Cells(sourceRow, "P").Value
+        userID = UCase$(CleanCellText(sourceSheet.Cells(sourceRow, "U").Value))
+
+        ' ----------------------------------------------------
+        ' Paraziti:
+        ' - User ID is not one of the two accepted IDs.
+        ' - Connector Description contains PMM, PMO, PMK or PMV.
+        ' - Copy the complete original source row without splitting.
+        ' ----------------------------------------------------
+        If Len(userID) > 0 Then
+            If Not IsAcceptedUserID(userID) Then
+                If IsConnectorDescription(connectorDescription) Then
+                    parazitiSheet.Range( _
+                        parazitiSheet.Cells(parazitiOutputRow, 1), _
+                        parazitiSheet.Cells(parazitiOutputRow, lastSourceColumn) _
+                    ).Value = sourceSheet.Range( _
+                        sourceSheet.Cells(sourceRow, 1), _
+                        sourceSheet.Cells(sourceRow, lastSourceColumn) _
+                    ).Value
+
+                    parazitiOutputRow = parazitiOutputRow + 1
+                    parazitiGeneratedRows = parazitiGeneratedRows + 1
+                End If
+            End If
+        End If
+
+        ' ----------------------------------------------------
+        ' PKT templates:
+        ' - Only accepted User IDs CS01815692 or CC01815428.
+        ' - Connector Description contains PMM, PMO, PMK or PMV.
+        ' - Split the description by underscore.
+        ' ----------------------------------------------------
+        If IsAcceptedUserID(userID) And _
+           IsConnectorDescription(connectorDescription) Then
+
+            descriptionParts = Split(connectorDescription, "_")
+
+            If UBound(descriptionParts) >= 1 Then
+
+                typePrefix = UCase$(Trim$(CStr(descriptionParts(0))))
+
+                If IsAllowedConnectorType(typePrefix) Then
+
+                    If typePrefix = "PMO" Then
+                        purposeValue = BuildPMOPurpose(connectorSAP)
+                    Else
+                        purposeValue = connectorSAP
+                    End If
+
+                    For partIndex = LBound(descriptionParts) + 1 To UBound(descriptionParts)
+
+                        articleNumber = Trim$(CStr(descriptionParts(partIndex)))
+
+                        If Len(articleNumber) > 0 Then
+
+                            If typePrefix = "PMO" Then
+                                WritePKTRow pmoSheet, pmoOutputRow, articleNumber, _
+                                            quantityValue, typePrefix, purposeValue, _
+                                            connectorDescription, userID
+
+                                pmoOutputRow = pmoOutputRow + 1
+                                pmoGeneratedRows = pmoGeneratedRows + 1
+                            Else
+                                WritePKTRow otherSheet, otherOutputRow, articleNumber, _
+                                            quantityValue, typePrefix, purposeValue, _
+                                            connectorDescription, userID
+
+                                otherOutputRow = otherOutputRow + 1
+                                otherGeneratedRows = otherGeneratedRows + 1
+                            End If
+
+                        End If
+
+                    Next partIndex
+
+                End If
+
+            End If
+
+        End If
+
+    Next sourceRow
+
+    sourceWorkbook.Close SaveChanges:=False
+    Set sourceWorkbook = Nothing
+
+    Application.StatusBar = "Checking stock for PMO materials..."
+    PopulateAvailableStock pmoSheet, pmoOutputRow - 1
+
+    Application.StatusBar = "Checking stock for PMM, PMK and PMV materials..."
+    PopulateAvailableStock otherSheet, otherOutputRow - 1
+
+    FormatOutputSheet pmoSheet, pmoOutputRow - 1
+    FormatOutputSheet otherSheet, otherOutputRow - 1
+    FormatParazitiSheet parazitiSheet, parazitiOutputRow - 1, lastSourceColumn
+
+    DeleteExistingOutput outputPathPMO
+    DeleteExistingOutput outputPathOther
+    DeleteExistingOutput outputPathParaziti
+
+    Application.StatusBar = "Saving " & OUTPUT_FILE_PMO & "..."
+    pmoWorkbook.SaveAs Filename:=outputPathPMO, _
+                       FileFormat:=xlOpenXMLWorkbook, _
+                       CreateBackup:=False, Local:=True
+    pmoWorkbook.Close SaveChanges:=False
+    Set pmoWorkbook = Nothing
+
+    Application.StatusBar = "Saving " & OUTPUT_FILE_OTHER & "..."
+    otherWorkbook.SaveAs Filename:=outputPathOther, _
+                         FileFormat:=xlOpenXMLWorkbook, _
+                         CreateBackup:=False, Local:=True
+    otherWorkbook.Close SaveChanges:=False
+    Set otherWorkbook = Nothing
+
+    Application.StatusBar = "Saving " & OUTPUT_FILE_PARAZITI & "..."
+    parazitiWorkbook.SaveAs Filename:=outputPathParaziti, _
+                            FileFormat:=xlOpenXMLWorkbook, _
+                            CreateBackup:=False, Local:=True
+    parazitiWorkbook.Close SaveChanges:=False
+    Set parazitiWorkbook = Nothing
+
+    MsgBox "Files created successfully." & vbCrLf & vbCrLf & _
+           OUTPUT_FILE_PMO & ": " & Format$(pmoGeneratedRows, "#,##0") & " rows" & vbCrLf & _
+           OUTPUT_FILE_OTHER & ": " & Format$(otherGeneratedRows, "#,##0") & " rows" & vbCrLf & _
+           OUTPUT_FILE_PARAZITI & ": " & Format$(parazitiGeneratedRows, "#,##0") & " rows", _
+           vbInformation, "PKT Template Generator"
+
+SafeExit:
+    On Error Resume Next
+    If Not sourceWorkbook Is Nothing Then sourceWorkbook.Close SaveChanges:=False
+    If Not pmoWorkbook Is Nothing Then pmoWorkbook.Close SaveChanges:=False
+    If Not otherWorkbook Is Nothing Then otherWorkbook.Close SaveChanges:=False
+    If Not parazitiWorkbook Is Nothing Then parazitiWorkbook.Close SaveChanges:=False
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    Application.EnableEvents = True
+    Exit Sub
+
+ErrorHandler:
+    MsgBox "The files could not be generated." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ":" & vbCrLf & Err.Description, _
+           vbCritical, "PKT Template Generator"
+    Resume SafeExit
+
+End Sub
+
+
+' ============================================================
+' Write one PKT template row
+' ============================================================
+
+Private Sub WritePKTRow( _
+    ByVal outputSheet As Worksheet, _
+    ByVal outputRow As Long, _
+    ByVal articleNumber As String, _
+    ByVal quantityValue As Variant, _
+    ByVal typePrefix As String, _
+    ByVal purposeValue As String, _
+    ByVal connectorDescription As String, _
+    ByVal userID As String)
+
+    outputSheet.Cells(outputRow, "A").Value = articleNumber
+    outputSheet.Cells(outputRow, "B").Value = "Materialnumber"
+    outputSheet.Cells(outputRow, "C").Value = quantityValue
+    outputSheet.Cells(outputRow, "D").Value = ""
+    outputSheet.Cells(outputRow, "E").Value = typePrefix
+    outputSheet.Cells(outputRow, "F").Value = purposeValue
+    outputSheet.Cells(outputRow, "G").Value = connectorDescription
+    outputSheet.Cells(outputRow, "H").Value = ""
+
+    ' Column I receives the User ID from source Column U.
+    outputSheet.Cells(outputRow, "I").Value = userID
+
+End Sub
+
+
+' ============================================================
+' PMO Purpose
+' ============================================================
+
+Private Function BuildPMOPurpose(ByVal connectorSAP As String) As String
+
+    If connectorSAP Like "#########" Then
+        BuildPMOPurpose = connectorSAP & " " & PMO_PURPOSE_TEXT
+    Else
+        BuildPMOPurpose = connectorSAP
+    End If
+
+End Function
+
+
+' ============================================================
+' Available Stock API
+' ============================================================
+
+Private Sub PopulateAvailableStock( _
+    ByVal outputSheet As Worksheet, _
+    ByVal lastOutputRow As Long)
+
+    Dim stockCache As Object
+    Dim rowNumber As Long
+    Dim articleNumber As String
+    Dim stockResult As String
+
+    Set stockCache = CreateObject("Scripting.Dictionary")
+
+    If lastOutputRow < 2 Then Exit Sub
+
+    For rowNumber = 2 To lastOutputRow
+
+        articleNumber = UCase$( _
+            CleanCellText(outputSheet.Cells(rowNumber, "A").Value) _
+        )
+
+        Application.StatusBar = _
+            "Checking stock for " & articleNumber & _
+            " (" & rowNumber - 1 & " of " & lastOutputRow - 1 & ")..."
+
+        If Len(articleNumber) > 0 Then
+
+            If stockCache.Exists(articleNumber) Then
+                stockResult = stockCache(articleNumber)
+            Else
+                stockResult = GetAvailableStock(articleNumber)
+                stockCache.Add articleNumber, stockResult
+            End If
+
+            With outputSheet.Cells(rowNumber, "H")
+                .Value = stockResult
+                .WrapText = True
+                .VerticalAlignment = xlTop
+            End With
+
+            FormatAvailableStockCell outputSheet.Cells(rowNumber, "H")
+
+        End If
+
+        DoEvents
+
+    Next rowNumber
+
+End Sub
+
+
+Private Function GetAvailableStock(ByVal articleNumber As String) As String
+
+    Dim httpRequest As Object
+    Dim apiURL As String
+    Dim responseText As String
+    Dim statusCode As Long
+
+    On Error GoTo RequestError
+
+    apiURL = STOCK_API_BASE_URL & articleNumber
+
+    Set httpRequest = CreateObject("WinHttp.WinHttpRequest.5.1")
+
+    httpRequest.SetTimeouts _
+        API_TIMEOUT_SECONDS * 1000, _
+        API_TIMEOUT_SECONDS * 1000, _
+        API_TIMEOUT_SECONDS * 1000, _
+        API_TIMEOUT_SECONDS * 1000
+
+    On Error Resume Next
+    httpRequest.Option(4) = 13056
+    On Error GoTo RequestError
+
+    httpRequest.Open "GET", apiURL, False
+    httpRequest.SetRequestHeader "Accept", "application/json"
+    httpRequest.Send
+
+    statusCode = httpRequest.Status
+    responseText = httpRequest.responseText
+
+    If statusCode = 400 Then
+        GetAvailableStock = "NO stock"
+    ElseIf statusCode < 200 Or statusCode >= 300 Then
+        GetAvailableStock = "API HTTP error: " & CStr(statusCode)
+    ElseIf Len(Trim$(responseText)) = 0 Then
+        GetAvailableStock = "No available stock"
+    Else
+        GetAvailableStock = ParseStockResponse(responseText)
+    End If
+
+    Exit Function
+
+RequestError:
+    GetAvailableStock = "API request failed: " & Err.Description
+
+End Function
+
+
+Private Function ParseStockResponse(ByVal jsonText As String) As String
+
+    Dim objectRegex As Object
+    Dim objectMatches As Object
+    Dim objectMatch As Object
+
+    Dim totals As Object
+    Dim byRevision As Object
+
+    Dim objectText As String
+    Dim plant As String
+    Dim revision As String
+    Dim quantity As Double
+    Dim combinedKey As String
+
+    Dim revisions As Variant
+    Dim plants As Variant
+
+    Dim revisionIndex As Long
+    Dim plantIndex As Long
+
+    Dim revisionValue As String
+    Dim plantValue As String
+    Dim resultText As String
+
+    Set totals = CreateObject("Scripting.Dictionary")
+    Set objectRegex = CreateObject("VBScript.RegExp")
+
+    With objectRegex
+        .Global = True
+        .Multiline = True
+        .IgnoreCase = True
+        .Pattern = "\{[^{}]*\}"
+    End With
+
+    Set objectMatches = objectRegex.Execute(jsonText)
+
+    For Each objectMatch In objectMatches
+
+        objectText = objectMatch.Value
+        plant = UCase$(ExtractJsonString(objectText, "plant"))
+        revision = ExtractJsonString(objectText, "revision")
+        quantity = ExtractJsonNumber(objectText, "quantity")
+
+        If Len(plant) > 0 And quantity > 0 And Not IsBannedPlant(plant) Then
+
+            combinedKey = revision & "|" & plant
+
+            If totals.Exists(combinedKey) Then
+                totals(combinedKey) = CDbl(totals(combinedKey)) + quantity
+            Else
+                totals.Add combinedKey, quantity
+            End If
+
+        End If
+
+    Next objectMatch
+
+    If totals.Count = 0 Then
+        ParseStockResponse = "No available stock"
+        Exit Function
+    End If
+
+    Set byRevision = BuildRevisionPlantDictionary(totals)
+    revisions = GetSortedRevisionKeys(byRevision)
+    resultText = ""
+
+    For revisionIndex = LBound(revisions) To UBound(revisions)
+
+        revisionValue = CStr(revisions(revisionIndex))
+
+        If Len(resultText) > 0 Then resultText = resultText & ", "
+
+        resultText = resultText & "Rev. " & revisionValue & ": "
+
+        plants = GetSortedPlantKeys(byRevision(revisionValue))
+
+        For plantIndex = LBound(plants) To UBound(plants)
+
+            plantValue = CStr(plants(plantIndex))
+
+            If plantIndex > LBound(plants) Then resultText = resultText & ", "
+
+            resultText = resultText & plantValue & " (" & _
+                FormatStockQuantity( _
+                    CDbl(byRevision(revisionValue)(plantValue)) _
+                ) & ")"
+
+            If GetPlantPriority(plantValue) = 999 Then
+                resultText = resultText & " [Unknown plant]"
+            End If
+
+        Next plantIndex
+
+    Next revisionIndex
+
+    ParseStockResponse = resultText
+
+End Function
+
+
+' ============================================================
+' JSON helpers
+' ============================================================
+
+Private Function ExtractJsonString( _
+    ByVal objectText As String, _
+    ByVal fieldName As String) As String
+
+    Dim fieldRegex As Object
+    Dim matches As Object
+
+    Set fieldRegex = CreateObject("VBScript.RegExp")
+
+    With fieldRegex
+        .Global = False
+        .IgnoreCase = True
+        .Pattern = Chr$(34) & fieldName & Chr$(34) & _
+                   "\s*:\s*" & Chr$(34) & "([^""]*)" & Chr$(34)
+    End With
+
+    Set matches = fieldRegex.Execute(objectText)
+
+    If matches.Count > 0 Then
+        ExtractJsonString = matches(0).SubMatches(0)
+    Else
+        ExtractJsonString = ""
+    End If
+
+End Function
+
+
+Private Function ExtractJsonNumber( _
+    ByVal objectText As String, _
+    ByVal fieldName As String) As Double
+
+    Dim fieldRegex As Object
+    Dim matches As Object
+    Dim numberText As String
+
+    Set fieldRegex = CreateObject("VBScript.RegExp")
+
+    With fieldRegex
+        .Global = False
+        .IgnoreCase = True
+        .Pattern = Chr$(34) & fieldName & Chr$(34) & _
+                   "\s*:\s*(-?[0-9]+(\.[0-9]+)?)"
+    End With
+
+    Set matches = fieldRegex.Execute(objectText)
+
+    If matches.Count > 0 Then
+        numberText = matches(0).SubMatches(0)
+        numberText = Replace(numberText, ".", Application.DecimalSeparator)
+
+        If IsNumeric(numberText) Then
+            ExtractJsonNumber = CDbl(numberText)
+        End If
+    End If
+
+End Function
+
+
+' ============================================================
+' API grouping and sorting
+' ============================================================
+
+Private Function BuildRevisionPlantDictionary(ByVal totals As Object) As Object
+
+    Dim result As Object
+    Dim plantDictionary As Object
+    Dim combinedKey As Variant
+    Dim keyParts As Variant
+    Dim revision As String
+    Dim plant As String
+
+    Set result = CreateObject("Scripting.Dictionary")
+
+    For Each combinedKey In totals.keys
+
+        keyParts = Split(CStr(combinedKey), "|")
+        revision = keyParts(0)
+        plant = keyParts(1)
+
+        If Not result.Exists(revision) Then
+            Set plantDictionary = CreateObject("Scripting.Dictionary")
+            result.Add revision, plantDictionary
+        End If
+
+        result(revision).Add plant, CDbl(totals(combinedKey))
+
+    Next combinedKey
+
+    Set BuildRevisionPlantDictionary = result
+
+End Function
+
+
+Private Function GetSortedRevisionKeys(ByVal dictionary As Object) As Variant
+
+    Dim keys As Variant
+    Dim firstIndex As Long
+    Dim secondIndex As Long
+    Dim temporaryValue As Variant
+
+    keys = dictionary.keys
+
+    For firstIndex = LBound(keys) To UBound(keys) - 1
+        For secondIndex = firstIndex + 1 To UBound(keys)
+
+            If CompareRevisions( _
+                CStr(keys(firstIndex)), _
+                CStr(keys(secondIndex)) _
+            ) < 0 Then
+
+                temporaryValue = keys(firstIndex)
+                keys(firstIndex) = keys(secondIndex)
+                keys(secondIndex) = temporaryValue
+
+            End If
+
+        Next secondIndex
+    Next firstIndex
+
+    GetSortedRevisionKeys = keys
+
+End Function
+
+
+Private Function CompareRevisions( _
+    ByVal firstRevision As String, _
+    ByVal secondRevision As String) As Long
+
+    If IsNumeric(firstRevision) And IsNumeric(secondRevision) Then
+
+        If CDbl(firstRevision) > CDbl(secondRevision) Then
+            CompareRevisions = 1
+        ElseIf CDbl(firstRevision) < CDbl(secondRevision) Then
+            CompareRevisions = -1
+        Else
+            CompareRevisions = 0
+        End If
+
+    Else
+        CompareRevisions = StrComp( _
+            firstRevision, secondRevision, vbTextCompare _
+        )
+    End If
+
+End Function
+
+
+Private Function GetSortedPlantKeys(ByVal dictionary As Object) As Variant
+
+    Dim keys As Variant
+    Dim firstIndex As Long
+    Dim secondIndex As Long
+    Dim temporaryValue As Variant
+
+    keys = dictionary.keys
+
+    For firstIndex = LBound(keys) To UBound(keys) - 1
+        For secondIndex = firstIndex + 1 To UBound(keys)
+
+            If ComparePlants( _
+                CStr(keys(firstIndex)), _
+                CStr(keys(secondIndex)) _
+            ) > 0 Then
+
+                temporaryValue = keys(firstIndex)
+                keys(firstIndex) = keys(secondIndex)
+                keys(secondIndex) = temporaryValue
+
+            End If
+
+        Next secondIndex
+    Next firstIndex
+
+    GetSortedPlantKeys = keys
+
+End Function
+
+
+Private Function ComparePlants( _
+    ByVal firstPlant As String, _
+    ByVal secondPlant As String) As Long
+
+    Dim firstPriority As Long
+    Dim secondPriority As Long
+
+    firstPriority = GetPlantPriority(firstPlant)
+    secondPriority = GetPlantPriority(secondPlant)
+
+    If firstPriority < secondPriority Then
+        ComparePlants = -1
+    ElseIf firstPriority > secondPriority Then
+        ComparePlants = 1
+    Else
+        ComparePlants = StrComp(firstPlant, secondPlant, vbTextCompare)
+    End If
+
+End Function
+
+
+Private Function GetPlantPriority(ByVal plant As String) As Long
+
+    Select Case UCase$(Trim$(plant))
+
+        Case "Q3": GetPlantPriority = 1
+        Case "91", "4K": GetPlantPriority = 2
+        Case "E6", "C9", "1E", "3D", "K9", "B8": GetPlantPriority = 3
+        Case "84", "J2", "B9", "2M": GetPlantPriority = 4
+        Case "2Y", "A2", "L1", "J5": GetPlantPriority = 5
+        Case "A4": GetPlantPriority = 6
+        Case "K4", "B5", "4F", "1V", "A5", "X6": GetPlantPriority = 7
+        Case "8M", "1S", "3M", "Z6": GetPlantPriority = 8
+        Case "F8", "P7", "Q8": GetPlantPriority = 9
+        Case Else: GetPlantPriority = 999
+
+    End Select
+
+End Function
+
+
+Private Function IsBannedPlant(ByVal plant As String) As Boolean
+
+    Select Case UCase$(Trim$(plant))
+
+        Case "2F", "L9", "42", "2Z", "C1", "01", "Q5", _
+             "2N", "G8", "K2", "M9", "X7", "1F"
+            IsBannedPlant = True
+
+        Case Else
+            IsBannedPlant = False
+
+    End Select
+
+End Function
+
+
+Private Function FormatStockQuantity(ByVal quantity As Double) As String
+
+    If quantity = Fix(quantity) Then
+        FormatStockQuantity = Format$(quantity, "0")
+    Else
+        FormatStockQuantity = Format$(quantity, "0.########")
+    End If
+
+End Function
+
+
+' ============================================================
+' Stock cell formatting
+' ============================================================
+
+Private Sub FormatAvailableStockCell(ByVal targetCell As Range)
+
+    Dim cellText As String
+    Dim fieldRegex As Object
+    Dim matches As Object
+    Dim currentMatch As Object
+
+    cellText = CStr(targetCell.Value)
+
+    targetCell.Font.Bold = False
+    targetCell.Font.Italic = False
+    targetCell.Font.Color = RGB(0, 0, 0)
+
+    If cellText = "NO stock" _
+        Or cellText = "No available stock" _
+        Or Left$(cellText, 4) = "API " Then
+
+        targetCell.Font.Bold = True
+        targetCell.Font.Color = RGB(156, 0, 6)
+        Exit Sub
+
+    End If
+
+    Set fieldRegex = CreateObject("VBScript.RegExp")
+
+    With fieldRegex
+        .Global = True
+        .IgnoreCase = True
+        .Pattern = "Rev\.\s*[^:]+:"
+    End With
+
+    Set matches = fieldRegex.Execute(cellText)
+
+    For Each currentMatch In matches
+        targetCell.Characters( _
+            Start:=currentMatch.firstIndex + 1, _
+            Length:=currentMatch.Length _
+        ).Font.Bold = True
+    Next currentMatch
+
+    fieldRegex.Pattern = _
+        "[A-Z0-9]+\s*\([^)]+\)\s*\[Unknown plant\]"
+
+    Set matches = fieldRegex.Execute(cellText)
+
+    For Each currentMatch In matches
+        targetCell.Characters( _
+            Start:=currentMatch.firstIndex + 1, _
+            Length:=currentMatch.Length _
+        ).Font.Italic = True
+    Next currentMatch
+
+End Sub
+
+
+' ============================================================
+' Output headers and formatting
+' ============================================================
+
+Private Sub WriteOutputHeaders(ByVal outputSheet As Worksheet)
+
+    Dim headers As Variant
+    Dim columnIndex As Long
+
+    headers = Array( _
+        "Articlenumber", _
+        "Type", _
+        "Quantity", _
+        "Relocation Plant", _
+        "Remark", _
+        "Purpose", _
+        "Description", _
+        "Available Stock", _
+        "User ID" _
+    )
+
+    For columnIndex = LBound(headers) To UBound(headers)
+
+        With outputSheet.Cells(1, columnIndex + 1)
+            .Value = headers(columnIndex)
+            .Font.Bold = True
+            .WrapText = True
+            .VerticalAlignment = xlTop
+        End With
+
+    Next columnIndex
+
+End Sub
+
+
+Private Sub FormatOutputSheet( _
+    ByVal outputSheet As Worksheet, _
+    ByVal lastOutputRow As Long)
+
+    With outputSheet
+
+        If lastOutputRow >= 2 Then
+            With .Range("A2:I" & lastOutputRow)
+                .VerticalAlignment = xlTop
+                .WrapText = True
+            End With
+        End If
+
+        ' No AutoFilter is applied.
+        .Columns("A:I").AutoFit
+
+        If .Columns("G").ColumnWidth > 60 Then .Columns("G").ColumnWidth = 60
+        If .Columns("H").ColumnWidth > 80 Then .Columns("H").ColumnWidth = 80
+        If .Columns("D").ColumnWidth < 18 Then .Columns("D").ColumnWidth = 18
+
+        .Rows(1).AutoFit
+
+        .Activate
+        ActiveWindow.FreezePanes = False
+        .Range("A2").Select
+        ActiveWindow.FreezePanes = True
+
+    End With
+
+End Sub
+
+
+Private Sub FormatParazitiSheet( _
+    ByVal outputSheet As Worksheet, _
+    ByVal lastOutputRow As Long, _
+    ByVal lastOutputColumn As Long)
+
+    With outputSheet
+
+        If lastOutputRow >= 1 And lastOutputColumn >= 1 Then
+            With .Range( _
+                .Cells(1, 1), _
+                .Cells(lastOutputRow, lastOutputColumn) _
+            )
+                .VerticalAlignment = xlTop
+                .WrapText = True
+            End With
+        End If
+
+        .UsedRange.Columns.AutoFit
+        .Rows(1).AutoFit
+
+        .Activate
+        ActiveWindow.FreezePanes = False
+        .Range("A2").Select
+        ActiveWindow.FreezePanes = True
+
+    End With
+
+End Sub
+
+
+' ============================================================
+' User ID helper
+' ============================================================
+
+Private Function IsAcceptedUserID(ByVal userID As String) As Boolean
+
+    Select Case UCase$(Trim$(userID))
+
+        Case "CS01815692", "CC01815428"
+            IsAcceptedUserID = True
+
+        Case Else
+            IsAcceptedUserID = False
+
+    End Select
+
+End Function
+
+
+' ============================================================
+' General helpers
+' ============================================================
+
+Private Sub DeleteExistingOutput(ByVal outputPath As String)
+
+    If Dir(outputPath) <> "" Then
+
+        On Error Resume Next
+        Kill outputPath
+
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo 0
+
+            Err.Raise _
+                vbObjectError + 1000, _
+                "DeleteExistingOutput", _
+                "Close the existing output file and run the macro again:" & _
+                vbCrLf & outputPath
+        End If
+
+        On Error GoTo 0
+
+    End If
+
+End Sub
+
+
+Private Function IsConnectorDescription( _
+    ByVal descriptionValue As String) As Boolean
+
+    Dim upperDescription As String
+
+    upperDescription = UCase$(Trim$(descriptionValue))
+
+    IsConnectorDescription = _
+        (InStr(1, upperDescription, "PMM", vbTextCompare) > 0) Or _
+        (InStr(1, upperDescription, "PMO", vbTextCompare) > 0) Or _
+        (InStr(1, upperDescription, "PMK", vbTextCompare) > 0) Or _
+        (InStr(1, upperDescription, "PMV", vbTextCompare) > 0)
+
+End Function
+
+
+Private Function IsAllowedConnectorType( _
+    ByVal connectorType As String) As Boolean
+
+    Select Case UCase$(Trim$(connectorType))
+
+        Case "PMM", "PMO", "PMK", "PMV"
+            IsAllowedConnectorType = True
+
+        Case Else
+            IsAllowedConnectorType = False
+
+    End Select
+
+End Function
+
+
+Private Function CleanCellText(ByVal cellValue As Variant) As String
+
+    Dim resultText As String
+
+    If IsError(cellValue) Or IsEmpty(cellValue) Then
+        CleanCellText = ""
+        Exit Function
+    End If
+
+    resultText = CStr(cellValue)
+    resultText = Replace(resultText, vbCr, " ")
+    resultText = Replace(resultText, vbLf, " ")
+
+    CleanCellText = Trim$(resultText)
+
+End Function
+
+
